@@ -61,6 +61,7 @@ class EpochWalStore:
         mark_healthy: bool = True,
         circuit_open: bool = False,
         status: str = "ACTIVE",
+        preserve_history: bool = False,
     ) -> dict[str, Any]:
         """Swap active epoch pointer in SQLite WAL under BEGIN IMMEDIATE optimistic lock."""
         self.validate_descriptor(descriptor)
@@ -73,9 +74,21 @@ class EpochWalStore:
                 mark_healthy=mark_healthy,
                 circuit_open=circuit_open,
                 status=status,
+                preserve_history=preserve_history,
             )
         except OptimisticEpochConflictError as exc:
             raise EpochConflictError(str(exc)) from exc
+
+    def refresh_fingerprint(self, new_config_hash: str, expected_revision: int | None = None) -> dict[str, Any]:
+        """Rebind active config_hash atomically without moving the epoch pointer."""
+        try:
+            return self._wal_db.refresh_config_hash(new_config_hash, expected_revision=expected_revision)
+        except OptimisticEpochConflictError as exc:
+            raise EpochConflictError(str(exc)) from exc
+
+    def rebind_history_hash(self, epoch_id: str, new_config_hash: str, revision: int) -> None:
+        """Rebind a persisted generation's config_hash without touching its manifest/status."""
+        self._wal_db.rebind_epoch_history_hash(epoch_id, new_config_hash, revision)
 
     def fetch_history(self, epoch_id: str) -> dict[str, Any] | None:
         return self._wal_db.get_epoch_history(epoch_id)

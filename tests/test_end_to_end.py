@@ -147,7 +147,7 @@ class TestEndToEndHarvesterIndex(unittest.TestCase):
 
                 with urllib.request.urlopen(f"{base}/routes", timeout=5) as resp:
                     routes = json.loads(resp.read().decode("utf-8"))
-                    self.assertEqual(len(routes["routes"]), 6)
+                    self.assertEqual(len(routes["routes"]), 7)
 
                 pool = load_json_file(SAMPLE_DIR / "harvester_fleet_pool.json")
                 req_pub = urllib.request.Request(

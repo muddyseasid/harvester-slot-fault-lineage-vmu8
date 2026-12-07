@@ -78,8 +78,14 @@ def compute_raw_channels(
     distance_km: float,
     request: FleetSearchRequest,
     rule_result: RuleEvaluationResult,
+    reliability_penalty: float = 1.0,
 ) -> RawScoredItem:
-    """Compute raw multi-scale channel scores for one eligible harvester slot."""
+    """Compute raw multi-scale channel scores for one eligible harvester slot.
+
+    ``reliability_penalty`` (from a revocable fault marker) is folded into the reliability
+    channel *before* calibration so a degraded machine remains recallable but visibly ranks
+    lower, even in pools where every other channel is identical.
+    """
     delta = entry.delta
     county_bonus = 0.15 if (request.county_code and delta.county_code == request.county_code) else 0.0
     spatial_raw = (1.0 / (1.0 + distance_km / 25.0)) + county_bonus
@@ -90,7 +96,7 @@ def compute_raw_channels(
     slot_s, slot_e = parse_slot_window(delta.window_start, delta.window_end)
     req_s, req_e = parse_slot_window(request.window_start, request.window_end)
     slack_hours = max(0.0, ((slot_e - slot_s).total_seconds() - (req_e - req_s).total_seconds()) / 3600.0)
-    reliability_raw = delta.reliability_score * 100.0 + min(slack_hours, 12.0) * 2.0
+    reliability_raw = (delta.reliability_score * 100.0 + min(slack_hours, 12.0) * 2.0) * reliability_penalty
 
     return RawScoredItem(
         shard_id=shard_id,

@@ -29,6 +29,7 @@ DEFAULT_FAULT_THRESHOLDS: dict[str, Any] = {
     "clutch_slip_critical": 0.35,
     "hydraulic_pressure_min_mpa": 8.5,
     "gearbox_vibration_max_mm_s": 14.0,
+    "soft_downweight": 0.6,
     "permanent_fault_codes": [
         "CLUTCH_SLIP_CRITICAL",
         "HYDRAULIC_PUMP_FAIL",
@@ -74,6 +75,8 @@ class RevertOrder:
     voucher_id: str
     voucher_digest: str
     reason: str
+    downweight: float | None = None
+    isolation: str = "HARD_BAN"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +85,8 @@ class RevertOrder:
             "fault_code": self.fault_code,
             "severity": self.severity.value,
             "permanent_tombstone": self.permanent_tombstone,
+            "isolation": self.isolation,
+            "downweight": self.downweight,
             "reverted_from_epoch": self.reverted_from_epoch,
             "active_epoch": self.active_epoch,
             "config_hash": self.config_hash,

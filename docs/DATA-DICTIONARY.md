@@ -32,7 +32,7 @@
 | `circuit_open` | `INTEGER` | `0` 或 `1` | 熔断状态标记 |
 | `updated_at` | `TEXT` | `NOT NULL` | 最近切换 UTC 时间 |
 
-### 2.2 `harvester_tombstones`（坏机永久删标记表）
+### 2.2 `harvester_tombstones`（坏机故障标记表）
 
 | 列名 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
@@ -40,15 +40,17 @@
 | `fault_code` | `TEXT` | `NOT NULL` | 故障编码（如 `CLUTCH_SLIP_CRITICAL`） |
 | `reason` | `TEXT` | `NOT NULL` | 故障描述与传感器超限说明 |
 | `reverted_epoch` | `TEXT` | `NOT NULL` | 触发撤单时所处世代 |
-| `permanent` | `INTEGER` | `0` 或 `1` | 永久不可复活标记 |
+| `permanent` | `INTEGER` | `0` 或 `1` | `1`=永久封杀不可复活；`0`=可撤销软降权标记（仍可召回） |
 | `created_at` | `TEXT` | `NOT NULL` | 写入 UTC 时间 |
+
+> `permanent=0` 的软标记不会从网格分片中删除 posting，仅在检索时按 `fault_thresholds.soft_downweight` 降权；`recommission` 清除标记后恢复满权。
 
 ### 2.3 `harvest_sync_ledger`（同步与回滚凭证表）
 
 | 列名 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
 | `event_id` | `TEXT` | `PRIMARY KEY` | 凭证唯一 ID |
-| `event_type` | `TEXT` | `NOT NULL` | `EPOCH_PUBLISH` / `EPOCH_ROLLBACK` / `FAULT_REVERT` / `CIRCUIT_BREAK` |
+| `event_type` | `TEXT` | `NOT NULL` | `EPOCH_PUBLISH` / `EPOCH_ROLLBACK` / `CONFIG_REFRESH` / `FAULT_REVERT` / `FAULT_RECOMMISSION` / `CIRCUIT_BREAK` |
 | `epoch_id` | `TEXT` | `NOT NULL` | 目标世代 ID |
 | `previous_epoch` | `TEXT` | `NOT NULL` | 变更前世代 ID |
 | `config_hash` | `TEXT` | `NOT NULL` | 变更时活跃配置哈希 |

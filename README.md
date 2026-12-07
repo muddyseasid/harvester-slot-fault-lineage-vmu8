@@ -11,13 +11,13 @@
 - **割台幅宽与农艺规则倒排索引 (`header_width_index`)**：构建割台幅宽档位、喂入量分档、履带/轮式机型、作物与县域倒排段，并以显式规则优先级裁决消除低优规则覆盖高优安全规则的隐患。
 - **县域网格分片与 Tombstone 压缩 (`county_grid_shard`)**：按县域与经纬度网格划分分片，支持永久删标记压缩与 `config_hash` 强校验。
 - **SQLite WAL 乐观锁世代切换 (`harvest_epoch_swap`)**：通过 `BEGIN IMMEDIATE` 与 `revision` 乐观锁原子切换活跃世代指针，并将最新 `config_hash` 广播刷新至 `county_grid_shard`、`fleet_avail_retriever` 与 `harvest_sync_audit`。
-- **坏机撤单回滚 (`clutch_fault_revert`)**：针对脱粒离合打滑、液压泵失压等故障生成撤单回滚单，写入不可复活 Tombstone 并回滚至健康世代。
+- **坏机撤单回滚 (`clutch_fault_revert`)**：故障分级隔离——机械失效或显著越限写入不可复活永久 Tombstone 并回滚健康世代；传感器轻微漂移/降级仅写入可撤销软标记并在检索中降权（仍可召回），支持复机恢复满权；世代谱系追加保全。
 - **多路检索校准排序 (`fleet_avail_retriever`)**：对空间邻近度、农艺匹配度与档期可靠度执行 Z-Score / RRF 多路校准融合、局部极值平移 Softmax、空候选安全返回及 `batch=1` 与 `batch=N` 一致性保障。
 - **审计凭证与原子快照导出 (`harvest_sync_audit`)**：基于 SHA-256 生成不可篡改凭证，并通过 `tempfile` + `os.fsync` + `os.replace` 原子导出 JSON 快照。
 
 ## 快速运行
 
-### 运行单元测试（48 项）
+### 运行单元测试（61 项）
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
@@ -51,6 +51,7 @@ docker compose up --build
 | `GET` | `/healthz` | 服务健康状态与当前活跃世代 / `config_hash` |
 | `GET` | `/routes` | 已注册 HTTP 路由清单 |
 | `POST` | `/api/v1/harvester/feed/publish` | 增量档期流解析、分片构建与 WAL 世代切换 |
-| `POST` | `/api/v1/harvester/fault/revert` | 坏机故障分级、永久 Tombstone 写入与世代回滚 |
+| `POST` | `/api/v1/harvester/fault/revert` | 坏机故障分级、永久封杀/软降权隔离与世代回滚 |
+| `POST` | `/api/v1/harvester/fault/recommission` | 试复机清除非永久软标记并刷新指纹 |
 | `POST` | `/api/v1/harvester/fleet/search` | 单条或批量跨区机具档期检索与多路校准排序 |
 | `GET` | `/api/v1/harvester/audit/recent` | 查询近期世代切换与坏机撤单回滚凭证 |

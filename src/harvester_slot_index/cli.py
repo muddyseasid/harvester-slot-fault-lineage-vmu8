@@ -154,6 +154,10 @@ class HarvesterIndexRuntime:
         order = self.fault_revert.revert_machine(report)
         return order.to_dict()
 
+    def recommission_fault_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Clear a non-permanent fault marker after a trial repair and refresh the fingerprint."""
+        return self.fault_revert.recommission_machine(str(payload["machine_id"]))
+
     def search_fleet_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Run single or batch parcel search against active epoch shards."""
         if "requests" in payload and isinstance(payload["requests"], list):

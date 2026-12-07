@@ -91,6 +91,7 @@ class FleetAvailRetrieverService:
             min_feed_rate_kg_s=request.min_feed_rate_kg_s,
         )
 
+        penalties = self._shard_service.downweight_penalties()
         raw_items: list[RawScoredItem] = []
         for shard_id, entry, dist_km in shard_hits:
             d = entry.delta
@@ -120,6 +121,7 @@ class FleetAvailRetrieverService:
                     distance_km=dist_km,
                     request=request,
                     rule_result=rule_eval,
+                    reliability_penalty=penalties.get(d.machine_id, 1.0),
                 )
             )
 

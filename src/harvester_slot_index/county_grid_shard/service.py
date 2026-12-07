@@ -12,6 +12,7 @@ from .contracts import (
     GridShardSnapshot,
     TombstoneEntry,
     compute_grid_shard_id,
+    downweighted_ids,
 )
 from .grid_sharding import (
     compact_snapshot_tombstones,
@@ -29,6 +30,7 @@ class CountyGridShardService:
         self._active_config_hash = initial_config_hash
         self._circuit_open = False
         self._tombstones: dict[str, TombstoneEntry] = {}
+        self._soft_downweight = 0.6
         self._snapshots_by_epoch: dict[str, GridShardSnapshot] = {
             self._active_epoch: GridShardSnapshot(
                 epoch_id=self._active_epoch,
@@ -96,15 +98,18 @@ class CountyGridShardService:
         permanent: bool = True,
         created_at: str = "",
     ) -> CompactionReport:
-        """Register a machine tombstone and immediately compact active shards."""
-        existing = self._tombstones.get(machine_id)
-        keep_permanent = permanent or (existing.permanent if existing else False)
+        """Register a machine tombstone and immediately compact active shards.
+
+        ``permanent=True`` (the default for a direct tombstone write) hard-bans the machine;
+        ``permanent=False`` records a revocable marker that only down-weights recall. The
+        latest triage verdict wins (no permanence escalation).
+        """
         self._tombstones[machine_id] = TombstoneEntry(
             machine_id=machine_id,
             fault_code=fault_code,
             reason=reason,
             reverted_epoch=reverted_epoch,
-            permanent=keep_permanent,
+            permanent=permanent,
             created_at=created_at,
         )
         return self.compact_active_shards()
@@ -132,7 +137,33 @@ class CountyGridShardService:
         return self._snapshots_by_epoch[self._active_epoch]
 
     def is_tombstoned(self, machine_id: str) -> bool:
-        return machine_id in self._tombstones
+        """True when the machine is hard-banned by a permanent tombstone."""
+        entry = self._tombstones.get(machine_id)
+        return entry is not None and entry.permanent
+
+    def clear_marker(self, machine_id: str) -> bool:
+        """Drop a machine's fault marker so a recommissioned machine is recallable again."""
+        if machine_id not in self._tombstones:
+            return False
+        del self._tombstones[machine_id]
+        self.compact_active_shards()
+        return True
+
+    def is_soft_marked(self, machine_id: str) -> bool:
+        """True when the machine carries a revocable non-permanent fault marker."""
+        entry = self._tombstones.get(machine_id)
+        return entry is not None and not entry.permanent
+
+    def downweight_penalties(self) -> dict[str, float]:
+        """Map soft-marked machine ids to the multiplier applied to their fused score."""
+        penalties: dict[str, float] = {}
+        for machine_id in sorted(downweighted_ids(self._tombstones)):
+            penalties[machine_id] = self._soft_downweight
+        return penalties
+
+    def set_soft_downweight(self, multiplier: float) -> None:
+        """Configure the score multiplier applied to revocable fault markers."""
+        self._soft_downweight = max(0.0, min(1.0, float(multiplier)))
 
     def query_candidates(
         self,

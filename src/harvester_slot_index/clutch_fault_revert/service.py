@@ -16,7 +16,11 @@ from .contracts import (
     FaultTelemetry,
     RevertOrder,
 )
-from .fault_compensator import classify_fault_severity, execute_fault_compensation
+from .fault_compensator import (
+    classify_fault_severity,
+    execute_fault_compensation,
+    recommission_machine,
+)
 
 
 class ClutchFaultRevertService:
@@ -42,10 +46,18 @@ class ClutchFaultRevertService:
         return classify_fault_severity(report, thresholds=self._thresholds)
 
     def is_machine_tombstoned(self, machine_id: str) -> bool:
-        """Check both in-memory shard guard and persisted WAL tombstone table."""
+        """Check whether the machine is hard-banned (permanent tombstone) across shard and WAL."""
         if self._shard_service.is_tombstoned(machine_id):
             return True
-        return machine_id in self._wal_db.list_tombstones()
+        record = self._wal_db.list_tombstones().get(machine_id)
+        return record is not None and bool(record.get("permanent"))
+
+    def is_machine_soft_marked(self, machine_id: str) -> bool:
+        """True when the machine carries only a revocable (non-permanent) fault marker."""
+        if self._shard_service.is_soft_marked(machine_id):
+            return True
+        record = self._wal_db.list_tombstones().get(machine_id)
+        return record is not None and not bool(record.get("permanent"))
 
     def list_active_tombstones(self) -> list[dict[str, Any]]:
         """Return persisted tombstones sorted deterministically by machine_id."""
@@ -66,6 +78,16 @@ class ClutchFaultRevertService:
         """Process multiple mechanical fault withdrawals in deterministic machine_id order."""
         ordered = sorted(reports, key=lambda r: (r.machine_id, r.fault_code))
         return [self.revert_machine(rep) for rep in ordered]
+
+    def recommission_machine(self, machine_id: str) -> dict[str, Any]:
+        """Clear a non-permanent fault marker and refresh the fingerprint atomically."""
+        return recommission_machine(
+            machine_id=machine_id,
+            wal_db=self._wal_db,
+            shard_service=self._shard_service,
+            epoch_swap_service=self._epoch_swap_service,
+            audit_service=self._audit_service,
+        )
 
     @staticmethod
     def build_fault_report(payload: dict[str, Any]) -> FaultReport:

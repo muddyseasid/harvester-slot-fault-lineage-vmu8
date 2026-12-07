@@ -13,6 +13,7 @@ from .contracts import (
     TombstoneEntry,
     compute_grid_shard_id,
     haversine_km,
+    permanent_tombstone_ids,
 )
 
 
@@ -22,14 +23,19 @@ def partition_segment_into_shards(
     tombstones: dict[str, TombstoneEntry],
     cell_deg: float = 0.25,
 ) -> GridShardSnapshot:
-    """Partition an inverted width segment into county-grid shards, dropping tombstones."""
+    """Partition an inverted width segment into county-grid shards.
+
+    Only permanent tombstone machines are dropped; non-permanent markers remain recallable
+    and are down-weighted later by the retriever.
+    """
     grouped: dict[str, list[PostingEntry]] = defaultdict(list)
     suppressed = 0
     total = 0
+    hard_banned = permanent_tombstone_ids(tombstones)
 
     for pid in sorted(segment.postings):
         entry = segment.postings[pid]
-        if entry.delta.machine_id in tombstones:
+        if entry.delta.machine_id in hard_banned:
             suppressed += 1
             continue
         shard_id = compute_grid_shard_id(
@@ -55,14 +61,15 @@ def compact_snapshot_tombstones(
     snapshot: GridShardSnapshot,
     tombstones: dict[str, TombstoneEntry],
 ) -> tuple[GridShardSnapshot, CompactionReport]:
-    """Remove all postings belonging to tombstoned machines from every grid shard."""
+    """Remove permanent-tombstoned machines from every grid shard; keep soft markers recallable."""
     new_shards: dict[str, tuple[PostingEntry, ...]] = {}
     shards_touched = 0
     removed = 0
     remaining = 0
+    hard_banned = permanent_tombstone_ids(tombstones)
 
     for shard_id, entries in snapshot.shards.items():
-        kept = [e for e in entries if e.delta.machine_id not in tombstones]
+        kept = [e for e in entries if e.delta.machine_id not in hard_banned]
         delta_removed = len(entries) - len(kept)
         if delta_removed > 0:
             shards_touched += 1
@@ -98,18 +105,19 @@ def filter_nearby_shard_entries(
     max_radius_km: float,
     tombstones: dict[str, TombstoneEntry],
 ) -> list[tuple[str, PostingEntry, float]]:
-    """Query shards with strict config_hash check and tombstone exclusion."""
+    """Query shards with strict config_hash check and permanent-tombstone exclusion."""
     if expected_config_hash is not None and snapshot.config_hash != expected_config_hash:
         raise ConfigHashMismatchError(
             f"Shard config_hash mismatch: snapshot={snapshot.config_hash}, expected={expected_config_hash}"
         )
     hits: list[tuple[str, PostingEntry, float]] = []
+    hard_banned = permanent_tombstone_ids(tombstones)
     for shard_id, entries in snapshot.shards.items():
         shard_county = shard_id.split(":", 1)[0]
         if county_code and shard_county != county_code:
             continue
         for entry in entries:
-            if entry.delta.machine_id in tombstones:
+            if entry.delta.machine_id in hard_banned:
                 continue
             dist = haversine_km(lat, lon, entry.delta.lat, entry.delta.lon)
             if dist <= max_radius_km:

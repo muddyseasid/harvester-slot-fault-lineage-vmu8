@@ -20,6 +20,7 @@ ROUTE_CATALOG = (
     {"method": "GET", "path": "/routes", "summary": "Registered HTTP API routes"},
     {"method": "POST", "path": "/api/v1/harvester/feed/publish", "summary": "Publish delta feed and swap epoch"},
     {"method": "POST", "path": "/api/v1/harvester/fault/revert", "summary": "Tombstone faulty harvester and revert"},
+    {"method": "POST", "path": "/api/v1/harvester/fault/recommission", "summary": "Clear non-permanent fault marker after trial repair"},
     {"method": "POST", "path": "/api/v1/harvester/fleet/search", "summary": "Calibrated multi-channel fleet search"},
     {"method": "GET", "path": "/api/v1/harvester/audit/recent", "summary": "Recent WAL sync and revert vouchers"},
 )
@@ -133,6 +134,11 @@ class HarvesterRequestHandler(BaseHTTPRequestHandler):
 
                 if parsed.path == "/api/v1/harvester/fault/revert":
                     res = self.runtime.revert_fault_payload(body)
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if parsed.path == "/api/v1/harvester/fault/recommission":
+                    res = self.runtime.recommission_fault_payload(body)
                     self._send_json(HTTPStatus.OK, res)
                     return
 

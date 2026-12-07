@@ -128,6 +128,54 @@ class HarvestEpochSwapService:
             sync_acks=acks,
         )
 
+    def refresh_active_fingerprint(
+        self,
+        reason: str,
+        machine_id: str = "-",
+        expected_revision: int | None = None,
+    ) -> SwapResult:
+        """Rebind config_hash in place for a non-fatal fault and broadcast to M3/M6/M7.
+
+        The active epoch pointer does not move; only the fingerprint (and revision) advance so
+        every downstream cache is atomically invalidated.
+        """
+        state = self._store.current_state()
+        rev = int(state["revision"]) if expected_revision is None else expected_revision
+        prev_epoch = str(state["active_epoch"])
+        refreshed_hash = compute_config_hash(
+            {
+                "fingerprint_refresh": True,
+                "epoch": prev_epoch,
+                "base_hash": state["config_hash"],
+                "revision": rev + 1,
+                "reason": reason,
+            }
+        )
+        refreshed = self._store.refresh_fingerprint(refreshed_hash, expected_revision=rev)
+        acks = self._broadcast_refresh(
+            epoch_id=refreshed["active_epoch"],
+            config_hash=refreshed["config_hash"],
+            circuit_open=bool(refreshed["circuit_open"]),
+        )
+        self._audit_service.record_voucher(
+            event_type="CONFIG_REFRESH",
+            epoch_id=refreshed["active_epoch"],
+            previous_epoch=prev_epoch,
+            config_hash=refreshed["config_hash"],
+            machine_id=machine_id,
+            detail={"revision": refreshed["revision"], "reason": reason},
+        )
+        return SwapResult(
+            action="REFRESH",
+            previous_epoch=prev_epoch,
+            active_epoch=refreshed["active_epoch"],
+            healthy_epoch=refreshed["healthy_epoch"],
+            config_hash=refreshed["config_hash"],
+            revision=refreshed["revision"],
+            circuit_open=bool(refreshed["circuit_open"]),
+            sync_acks=acks,
+        )
+
     def rollback_to_healthy(
         self,
         reason: str,
@@ -143,6 +191,44 @@ class HarvestEpochSwapService:
 
         if history is None or target_epoch == "epoch-bootstrap-0":
             return self.trip_circuit_breaker(reason=reason, machine_id=machine_id, expected_revision=rev)
+
+        if target_epoch == prev_epoch:
+            # Already serving the healthy generation: a health-degraded fault must not
+            # rewrite this epoch's own history record. Keep lineage, just rebind the fingerprint.
+            rollback_hash = compute_config_hash(
+                {
+                    "healthy_epoch_in_place": target_epoch,
+                    "base_hash": history["config_hash"],
+                    "revision": rev + 1,
+                    "reason": reason,
+                }
+            )
+            refreshed = self._store.refresh_fingerprint(rollback_hash, expected_revision=rev)
+            # Rebind the fingerprint on the existing healthy record without rewriting its manifest.
+            self._store.rebind_history_hash(target_epoch, rollback_hash, refreshed["revision"])
+            acks = self._broadcast_refresh(
+                epoch_id=refreshed["active_epoch"],
+                config_hash=refreshed["config_hash"],
+                circuit_open=False,
+            )
+            self._audit_service.record_voucher(
+                event_type="EPOCH_ROLLBACK",
+                epoch_id=refreshed["active_epoch"],
+                previous_epoch=prev_epoch,
+                config_hash=refreshed["config_hash"],
+                machine_id=machine_id,
+                detail={"revision": refreshed["revision"], "reason": reason, "in_place": True},
+            )
+            return SwapResult(
+                action="ROLLBACK",
+                previous_epoch=prev_epoch,
+                active_epoch=refreshed["active_epoch"],
+                healthy_epoch=refreshed["healthy_epoch"],
+                config_hash=refreshed["config_hash"],
+                revision=refreshed["revision"],
+                circuit_open=False,
+                sync_acks=acks,
+            )
 
         rollback_hash = compute_config_hash(
             {
@@ -167,6 +253,7 @@ class HarvestEpochSwapService:
             mark_healthy=False,
             circuit_open=False,
             status="ROLLED_BACK",
+            preserve_history=True,
         )
         acks = self._broadcast_refresh(
             epoch_id=swapped["active_epoch"],

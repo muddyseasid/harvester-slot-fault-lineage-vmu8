@@ -48,13 +48,18 @@ class GridShardKey:
 
 @dataclass(frozen=True)
 class TombstoneEntry:
-    """Permanent or revocable deletion marker preventing faulty harvester resurrection."""
+    """Permanent (hard-ban) or revocable (soft down-weight) deletion marker.
+
+    ``permanent=True`` markers suppress the machine everywhere (no resurrection, no recall).
+    ``permanent=False`` markers only down-weight the machine during ranking; the slot stays
+    eligible for recall so a repaired/lightly-degraded harvester can still be dispatched.
+    """
 
     machine_id: str
     fault_code: str
     reason: str
     reverted_epoch: str
-    permanent: bool = True
+    permanent: bool = False
     created_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -77,6 +82,16 @@ class GridShardSnapshot:
     shards: dict[str, tuple[PostingEntry, ...]]
     total_postings: int
     suppressed_by_tombstone: int = 0
+
+
+def permanent_tombstone_ids(tombstones: dict[str, TombstoneEntry]) -> frozenset[str]:
+    """Return only hard-ban machine ids; non-permanent markers are soft weight penalties."""
+    return frozenset(mid for mid, entry in tombstones.items() if entry.permanent)
+
+
+def downweighted_ids(tombstones: dict[str, TombstoneEntry]) -> frozenset[str]:
+    """Return machine ids carrying a non-permanent (revocable) fault marker."""
+    return frozenset(mid for mid, entry in tombstones.items() if not entry.permanent)
 
 
 @dataclass(frozen=True)

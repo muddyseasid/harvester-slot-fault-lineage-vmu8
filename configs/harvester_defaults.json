@@ -9,6 +9,7 @@
     "agronomic_fit": 0.36,
     "slot_reliability": 0.22
   },
+  "fault_soft_downweight": 0.6,
   "geo_bounds": {
     "min_lat": 18.0,
     "max_lat": 54.0,

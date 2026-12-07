@@ -182,8 +182,14 @@ class HarvestWalDB:
         mark_healthy: bool = True,
         circuit_open: bool = False,
         status: str = "ACTIVE",
+        preserve_history: bool = False,
     ) -> dict[str, Any]:
-        """Atomically advance the active epoch pointer using BEGIN IMMEDIATE and optimistic revision."""
+        """Atomically advance the active epoch pointer using BEGIN IMMEDIATE and optimistic revision.
+
+        When ``preserve_history`` is true and the target epoch already has a history row,
+        the original manifest/status is kept intact (append-only lineage). This is used by
+        rollbacks so that returning to a healthy generation never erases its original record.
+        """
         with self._lock:
             conn = self.connect()
             try:
@@ -226,21 +232,37 @@ class HarvestWalDB:
                 )
                 if cursor.rowcount != 1:
                     raise OptimisticEpochConflictError("Concurrent modification detected on epoch pointer")
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO harvest_epoch_history
-                    (epoch_id, config_hash, revision, status, manifest_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?);
-                    """,
-                    (
-                        new_epoch,
-                        new_config_hash,
-                        next_revision,
-                        status,
-                        json.dumps(manifest, sort_keys=True, ensure_ascii=False),
-                        now,
-                    ),
-                )
+                history_exists = conn.execute(
+                    "SELECT 1 FROM harvest_epoch_history WHERE epoch_id = ?;",
+                    (new_epoch,),
+                ).fetchone()
+                if preserve_history and history_exists is not None:
+                    # Append-only lineage: never overwrite an existing generation's original
+                    # manifest/status; only rebind its config_hash and revision pointer.
+                    conn.execute(
+                        """
+                        UPDATE harvest_epoch_history
+                        SET config_hash = ?, revision = ?
+                        WHERE epoch_id = ?;
+                        """,
+                        (new_config_hash, next_revision, new_epoch),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO harvest_epoch_history
+                        (epoch_id, config_hash, revision, status, manifest_json, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            new_epoch,
+                            new_config_hash,
+                            next_revision,
+                            status,
+                            json.dumps(manifest, sort_keys=True, ensure_ascii=False),
+                            now,
+                        ),
+                    )
                 conn.execute("COMMIT;")
                 return {
                     "previous_epoch": str(current["active_epoch"]),
@@ -251,6 +273,73 @@ class HarvestWalDB:
                     "circuit_open": circuit_open,
                     "updated_at": now,
                 }
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def refresh_config_hash(self, new_config_hash: str, expected_revision: int | None = None) -> dict[str, Any]:
+        """Atomically rebind the active fingerprint without advancing the epoch pointer.
+
+        Used for non-fatal (advisory/degraded) fault handling: the active generation stays
+        put, but every module bound to the old config_hash is invalidated in one transaction.
+        """
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                current = conn.execute(
+                    "SELECT active_epoch, healthy_epoch, config_hash, revision, circuit_open "
+                    "FROM harvest_epoch_state WHERE id = ?;",
+                    (EPOCH_POINTER_SINGLETON_ID,),
+                ).fetchone()
+                if current is None:
+                    raise RuntimeError("Missing singleton epoch state row")
+                actual_rev = int(current["revision"])
+                if expected_revision is not None and actual_rev != expected_revision:
+                    raise OptimisticEpochConflictError(
+                        f"Optimistic revision conflict: expected={expected_revision}, actual={actual_rev}"
+                    )
+                next_revision = actual_rev + 1
+                now = utc_now_iso()
+                cursor = conn.execute(
+                    """
+                    UPDATE harvest_epoch_state
+                    SET config_hash = ?, revision = ?, updated_at = ?
+                    WHERE id = ? AND revision = ?;
+                    """,
+                    (new_config_hash, next_revision, now, EPOCH_POINTER_SINGLETON_ID, actual_rev),
+                )
+                if cursor.rowcount != 1:
+                    raise OptimisticEpochConflictError("Concurrent modification detected on epoch pointer")
+                conn.execute("COMMIT;")
+                return {
+                    "previous_epoch": str(current["active_epoch"]),
+                    "active_epoch": str(current["active_epoch"]),
+                    "healthy_epoch": str(current["healthy_epoch"]),
+                    "config_hash": new_config_hash,
+                    "revision": next_revision,
+                    "circuit_open": bool(current["circuit_open"]),
+                    "updated_at": now,
+                }
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def rebind_epoch_history_hash(self, epoch_id: str, new_config_hash: str, revision: int) -> None:
+        """Update a generation's stored config_hash/revision while preserving manifest and status."""
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    "UPDATE harvest_epoch_history SET config_hash = ?, revision = ? WHERE epoch_id = ?;",
+                    (new_config_hash, revision, epoch_id),
+                )
+                conn.execute("COMMIT;")
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise
@@ -280,7 +369,7 @@ class HarvestWalDB:
                         fault_code = excluded.fault_code,
                         reason = excluded.reason,
                         reverted_epoch = excluded.reverted_epoch,
-                        permanent = MAX(harvester_tombstones.permanent, excluded.permanent),
+                        permanent = excluded.permanent,
                         created_at = excluded.created_at;
                     """,
                     (machine_id, fault_code, reason, reverted_epoch, 1 if permanent else 0, now),
@@ -299,6 +388,24 @@ class HarvestWalDB:
             "permanent": permanent,
             "created_at": now,
         }
+
+    def clear_tombstone(self, machine_id: str) -> bool:
+        """Remove a machine's fault marker (used when a lightly-degraded machine is recommissioned)."""
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                cursor = conn.execute(
+                    "DELETE FROM harvester_tombstones WHERE machine_id = ?;",
+                    (machine_id,),
+                )
+                conn.execute("COMMIT;")
+                return cursor.rowcount > 0
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
 
     def list_tombstones(self) -> dict[str, dict[str, Any]]:
         conn = self.connect()
